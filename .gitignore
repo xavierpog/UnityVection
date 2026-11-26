@@ -1,0 +1,14 @@
+# Dossiers générés par Unity (recréés à l'ouverture du projet)
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Bb]uild/
+/[Bb]uilds/
+*.csproj
+*.sln
+.vs/
+.idea/
+# Résultats des participants : à ne pas mettre dans un dépôt public
+/Resultats/

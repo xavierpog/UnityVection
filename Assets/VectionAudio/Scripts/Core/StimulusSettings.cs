@@ -8,6 +8,7 @@ namespace VectionAudio
     public enum MethodId
     {
         RotationContinue = 0,
+        Controle = 7
     }
 
     public enum OutputMode { Casque = 0, HautParleurs = 1 }
@@ -28,16 +29,82 @@ namespace VectionAudio
         // sons spatiaux
         public int SourceCount = 4;
         public OutputMode Output = OutputMode.Casque;
+        public float ReverbAmount = 0.2f;
 
         // rotation (continue ou champ incohérent)
         public float RotationSpeedDegPerSec = 60f;
         public int RotationDirection = 1;          // +1 : la personne « tourne » vers la droite
         public float RampSec = 3f;
 
+        // contrôle
+        public int ControlVariant = 0;             // 0 : scène immobile, 1 : bruit rose
+
         public int Seed = 1;
 
         public StimulusSettings Clone() { return (StimulusSettings)MemberwiseClone(); }
 
+        public bool IsSpatial
+        {
+            get { return !(Method == MethodId.Controle && ControlVariant == 1); }
+        }
+
     }
 
+    /// <summary>Noms, descriptions et références de chaque méthode (affichés dans l'interface).</summary>
+    public static class MethodCatalog
+    {
+        public static readonly MethodId[] All =
+        {
+            MethodId.RotationContinue, MethodId.Controle
+        };
+
+        public static string Name(MethodId m)
+        {
+            switch (m)
+            {
+                case MethodId.RotationContinue: return "1. Rotation continue";
+                default: return "2. Contrôle (aucun mouvement)";
+            }
+        }
+
+        /// <summary>Identifiant court, sans accent, pour les fichiers CSV.</summary>
+        public static string Code(MethodId m)
+        {
+            switch (m)
+            {
+                case MethodId.RotationContinue: return "rotation_continue";
+                default: return "controle";
+            }
+        }
+
+        public static string Description(MethodId m)
+        {
+            switch (m)
+            {
+                case MethodId.RotationContinue:
+                    return "Les sons restent fixes autour de la personne pendant qu'elle « tourne » sur elle-même à vitesse constante. "
+                         + "C'est la méthode classique de la vection auditive circulaire.";
+                default:
+                    return "Les mêmes sons, immobiles, ou un bruit rose stable. Aucun mouvement : sert de ligne de base.";
+            }
+        }
+
+        public static string Expected(MethodId m)
+        {
+            switch (m)
+            {
+                case MethodId.RotationContinue: return "Attendu : impression de tourner dans le sens choisi.";
+                default: return "Attendu : aucune vection.";
+            }
+        }
+
+        public static string References(MethodId m)
+        {
+            switch (m)
+            {
+                case MethodId.RotationContinue: return "Lackner (1977); Riecke et al. (2009); Keshavarz et al. (2014)";
+                default: return "Mursic et al. (2017), bruit de contrôle";
+            }
+        }
+    }
 }

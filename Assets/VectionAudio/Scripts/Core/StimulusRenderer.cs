@@ -6,8 +6,8 @@ using System.Threading;
 namespace VectionAudio
 {
     /// <summary>
-    /// Joue un essai : appelle le programme de la méthode, rend chaque source au casque
-    /// et applique les fondus d'entrée et de sortie.
+    /// Joue un essai : appelle le programme de la méthode, rend chaque source au casque,
+    /// ajoute la réverbération et applique les fondus d'entrée et de sortie.
     /// Render() est appelé sur le fil audio. Les événements (bips, virages, fin) sont placés
     /// dans une file que le fil principal vide pour les écrire dans le fichier de résultats.
     /// </summary>
@@ -22,6 +22,7 @@ namespace VectionAudio
         public readonly ConcurrentQueue<StimEvent> Events = new ConcurrentQueue<StimEvent>();
 
         readonly StimulusProgram program;
+        readonly SimpleReverb reverb;
         readonly int sr;
         readonly long endSample, fadeInSamples, fadeOutSamples, tailSamples;
         long sample;
@@ -36,6 +37,8 @@ namespace VectionAudio
             Settings = settings.Clone();
             sr = bank.SampleRate;
             program = StimulusFactory.Create(Settings, bank, Push);
+            reverb = new SimpleReverb(sr, 0.45f, 0.5f);
+            reverb.Wet = program.UsesReverb ? Math.Max(0f, Settings.ReverbAmount) : 0f;
             endSample = (long)(Math.Max(1.0, Settings.DurationSec) * sr);
             fadeInSamples = (long)(FadeInSec * sr);
             fadeOutSamples = (long)(FadeOutSec * sr);
@@ -123,6 +126,7 @@ namespace VectionAudio
                 sample += blk;
                 i += blk;
             }
+            reverb.Process(bufS, bufL, bufR, n);
             for (int k = 0; k < n; k++)
             {
                 left[k] += bufL[k];

@@ -38,6 +38,8 @@ namespace VectionAudio
         public readonly List<BinauralVoice> Voices = new List<BinauralVoice>();
         public double ListenerX, ListenerZ, ListenerYawDeg;
 
+        public virtual bool UsesReverb { get { return true; } }
+
         protected StimulusProgram(StimulusSettings s, SoundBank bank, Action<double, string, string> emit)
         {
             S = s;
@@ -95,7 +97,8 @@ namespace VectionAudio
         {
             switch (s.Method)
             {
-                default: return new ContinuousRotationProgram(s, bank, emit);
+                case MethodId.RotationContinue: return new ContinuousRotationProgram(s, bank, emit);
+                default: return new ControlProgram(s, bank, emit);
             }
         }
     }
@@ -121,4 +124,42 @@ namespace VectionAudio
         }
     }
 
+    /// <summary>8. Contrôle : mêmes sons immobiles (variante 0) ou bruit rose stable (variante 1).</summary>
+    public sealed class ControlProgram : StimulusProgram
+    {
+        const float PinkRmsCorrection = 1.0f / 0.1946f;  // niveau efficace mesuré de PinkNoise : 0,1946
+        readonly PinkNoise pink;
+        readonly float pinkGain;
+
+        public override bool UsesReverb { get { return S.ControlVariant == 0; } }
+
+        public ControlProgram(StimulusSettings s, SoundBank bank, Action<double, string, string> emit)
+            : base(s, bank, emit)
+        {
+            if (S.ControlVariant == 0)
+            {
+                AddRing(S.SourceCount);
+                Emit(0.0, "controle", "variante=scene_immobile");
+            }
+            else
+            {
+                pink = new PinkNoise(S.Seed);
+                pinkGain = SoundSynth.TargetRms * 1.4f * PinkRmsCorrection;
+                Emit(0.0, "controle", "variante=bruit_rose");
+            }
+        }
+
+        public override void Control(double t) { }
+
+        public override void RenderDiotic(float[] left, float[] right, int off, int n)
+        {
+            if (pink == null) return;
+            for (int i = 0; i < n; i++)
+            {
+                float v = pink.Next() * pinkGain;
+                left[off + i] += v;
+                right[off + i] += v;
+            }
+        }
+    }
 }

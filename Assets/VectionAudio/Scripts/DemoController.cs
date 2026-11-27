@@ -6,17 +6,22 @@ using UnityEngine;
 namespace VectionAudio
 {
     /// <summary>
-    /// Premier prototype : une seule méthode, la rotation continue au casque.
-    /// Interface IMGUI minimale (rien à installer) : écouter, arrêter, régler le volume.
+    /// Interface de la démo (IMGUI : rien à installer, fonctionne avec n'importe quel réglage d'entrée).
+    /// Choix de la méthode, réglages, écoute. Pas encore d'essais ni de fichiers de résultats.
     /// </summary>
     [RequireComponent(typeof(AudioEngine))]
     public sealed class DemoController : MonoBehaviour
     {
-        enum State { Loading, Ready, Playing, Error }
+        enum State { Loading, Setup, Playing, Error }
+        enum UiAction { None, Play, Stop }
 
-        const float DurationSec = 60f;
+        const float LabelWidth = 250f;
+
+        readonly StimulusSettings settings = new StimulusSettings();
+        float masterDb = -6f;
 
         State state = State.Loading;
+        UiAction pendingAction = UiAction.None;
         AudioEngine engine;
         AudioEngineCore core;
         SoundBank bank;
@@ -27,12 +32,12 @@ namespace VectionAudio
         volatile string loadError;
 
         StimulusRenderer renderer;
+        StimulusSettings playSettings;
         double playStart;
-        float masterDb = -6f;
-        bool startRequested, stopRequested;
 
+        string[] methodNames;
         bool stylesReady;
-        GUIStyle titleStyle, bigStyle, wrapStyle;
+        GUIStyle titleStyle, bigStyle, wrapStyle, smallStyle;
 
         void Awake()
         {
@@ -41,6 +46,8 @@ namespace VectionAudio
             EnsureCameraAndListener();
             engine = GetComponent<AudioEngine>();
             if (engine == null) engine = gameObject.AddComponent<AudioEngine>();
+            methodNames = new string[MethodCatalog.All.Length];
+            for (int i = 0; i < methodNames.Length; i++) methodNames[i] = MethodCatalog.Name(MethodCatalog.All[i]);
 
             sampleRate = AudioSettings.outputSampleRate;
             if (sampleRate <= 0) sampleRate = 48000;
@@ -79,6 +86,7 @@ namespace VectionAudio
 
         void Update()
         {
+            double now = Time.realtimeSinceStartupAsDouble;
             if (state == State.Loading && loadDone)
             {
                 if (loadedBank == null)
@@ -90,26 +98,25 @@ namespace VectionAudio
                 core = new AudioEngineCore(sampleRate);
                 core.MasterGain = Dsp.DbToGain(masterDb);
                 engine.Attach(core);
-                state = State.Ready;
+                state = State.Setup;
             }
 
-            if (startRequested && state == State.Ready)
+            UiAction action = pendingAction;
+            pendingAction = UiAction.None;
+            if (action == UiAction.Play && state == State.Setup)
             {
-                var s = new StimulusSettings
-                {
-                    Method = MethodId.RotationContinue,
-                    DurationSec = DurationSec,
-                    Seed = new System.Random().Next(1, 1000000)
-                };
-                renderer = new StimulusRenderer(s, bank);
+                core.TestSound = false;
+                settings.Seed = new System.Random().Next(1, 1000000);
+                playSettings = settings.Clone();
+                renderer = new StimulusRenderer(playSettings, bank);
                 core.Play(renderer);
-                playStart = Time.realtimeSinceStartupAsDouble;
+                playStart = now;
                 state = State.Playing;
             }
-            startRequested = false;
-
-            if (stopRequested && renderer != null) renderer.RequestStop();
-            stopRequested = false;
+            else if (action == UiAction.Stop && renderer != null)
+            {
+                renderer.RequestStop();
+            }
 
             if (state == State.Playing)
             {
@@ -118,19 +125,23 @@ namespace VectionAudio
                 if (renderer.Finished)
                 {
                     renderer = null;
-                    state = State.Ready;
+                    state = State.Setup;
                 }
             }
         }
+
+        // ------------------------------------------------------------------ interface
 
         void EnsureStyles()
         {
             if (stylesReady) return;
             GUI.skin.label.fontSize = 15;
             GUI.skin.button.fontSize = 15;
+            GUI.skin.toggle.fontSize = 15;
             titleStyle = new GUIStyle(GUI.skin.label) { fontSize = 20, fontStyle = FontStyle.Bold };
-            bigStyle = new GUIStyle(GUI.skin.label) { fontSize = 34, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            bigStyle = new GUIStyle(GUI.skin.label) { fontSize = 34, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, wordWrap = true };
             wrapStyle = new GUIStyle(GUI.skin.label) { fontSize = 15, wordWrap = true };
+            smallStyle = new GUIStyle(GUI.skin.label) { fontSize = 13, wordWrap = true };
             stylesReady = true;
         }
 
@@ -140,7 +151,7 @@ namespace VectionAudio
             Event e = Event.current;
             if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape && state == State.Playing)
             {
-                stopRequested = true;
+                pendingAction = UiAction.Stop;
                 e.Use();
             }
 
@@ -149,47 +160,120 @@ namespace VectionAudio
             float w = Screen.width / scale;
             float h = Screen.height / scale;
 
-            GUILayout.BeginArea(new Rect(20f, 14f, Mathf.Min(w - 40f, 900f), h - 28f));
+            GUILayout.BeginArea(new Rect(20f, 14f, w - 40f, h - 28f));
             GUILayout.Label("Démo de vection auditive (son seulement)", titleStyle);
-            GUILayout.Label("Prototype : rotation continue au casque", wrapStyle);
-            GUILayout.Space(16f);
-
-            if (state == State.Loading)
+            GUILayout.Label("Sortie audio " + sampleRate + " Hz", smallStyle);
+            GUILayout.Space(6f);
+            switch (state)
             {
-                GUILayout.Label("Préparation des sons... " + Mathf.RoundToInt(loadProgress * 100f) + " %", bigStyle);
+                case State.Loading:
+                    GUILayout.Space(60f);
+                    GUILayout.Label("Préparation des sons... " + Mathf.RoundToInt(loadProgress * 100f) + " %", bigStyle);
+                    break;
+                case State.Setup: DrawSetup(); break;
+                case State.Playing: DrawPlaying(); break;
+                default:
+                    GUILayout.Label("Impossible de préparer les sons (" + loadError + ").", wrapStyle);
+                    break;
             }
-            else if (state == State.Error)
+            GUILayout.EndArea();
+        }
+
+        void DrawSetup()
+        {
+            GUILayout.BeginHorizontal();
+
+            GUILayout.BeginVertical(GUILayout.Width(340f));
+            GUILayout.Label("Méthode", titleStyle);
+            int idx = Array.IndexOf(MethodCatalog.All, settings.Method);
+            int newIdx = GUILayout.SelectionGrid(idx, methodNames, 1, GUILayout.Height(methodNames.Length * 34f));
+            if (newIdx != idx && newIdx >= 0) settings.Method = MethodCatalog.All[newIdx];
+            GUILayout.Space(10f);
+            GUILayout.Label(MethodCatalog.Description(settings.Method), wrapStyle);
+            GUILayout.Space(4f);
+            GUILayout.Label(MethodCatalog.Expected(settings.Method), wrapStyle);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(24f);
+
+            GUILayout.BeginVertical();
+            GUILayout.Label("Réglages", titleStyle);
+            StimulusSettings s = settings;
+            s.DurationSec = Slider("Durée", s.DurationSec, 30f, 300f, 10f, "s");
+            if (s.Method == MethodId.RotationContinue)
             {
-                GUILayout.Label("Impossible de préparer les sons (" + loadError + ").", wrapStyle);
+                s.RotationSpeedDegPerSec = Slider("Vitesse de rotation", s.RotationSpeedDegPerSec, 10f, 120f, 5f, "degrés par s");
+                s.RotationDirection = Choice("La personne tourne vers", s.RotationDirection > 0 ? 1 : 0, new[] { "la gauche", "la droite" }) == 1 ? 1 : -1;
+                s.RampSec = Slider("Montée en vitesse", s.RampSec, 0f, 10f, 0.5f, "s");
             }
             else
             {
-                GUILayout.Label("Les sons (eau, oiseaux, cloches, horloge) restent fixes autour de la personne pendant qu'elle "
-                                + "« tourne » vers la droite à 60 degrés par seconde. À écouter au casque, les yeux fermés.", wrapStyle);
-                GUILayout.Space(20f);
-                if (state == State.Playing)
-                {
-                    double t = Math.Min(Time.realtimeSinceStartupAsDouble - playStart, DurationSec);
-                    GUILayout.Label(((int)t).ToString(CultureInfo.InvariantCulture) + " s / " + DurationSec + " s", bigStyle, GUILayout.Height(70f));
-                    if (GUILayout.Button("Arrêter (Échap)", GUILayout.Height(44f), GUILayout.Width(260f))) stopRequested = true;
-                }
-                else
-                {
-                    if (GUILayout.Button("Écouter (" + DurationSec + " s)", GUILayout.Height(44f), GUILayout.Width(260f))) startRequested = true;
-                }
-                GUILayout.Space(20f);
-                GUILayout.BeginHorizontal();
-                GUILayout.Label("Volume général", GUILayout.Width(160f));
-                float v = Mathf.Round(GUILayout.HorizontalSlider(masterDb, -40f, 0f, GUILayout.Width(260f)));
-                GUILayout.Label("  " + v.ToString("0", CultureInfo.InvariantCulture) + " dB");
-                GUILayout.EndHorizontal();
-                if (Math.Abs(v - masterDb) > 0.01f)
-                {
-                    masterDb = v;
-                    if (core != null) core.MasterGain = Dsp.DbToGain(masterDb);
-                }
+                s.ControlVariant = Choice("Variante", s.ControlVariant, new[] { "Sons immobiles", "Bruit rose" });
             }
-            GUILayout.EndArea();
+            if (s.IsSpatial)
+            {
+                s.SourceCount = Mathf.RoundToInt(Slider("Nombre de sons autour", s.SourceCount, 1f, 4f, 1f, ""));
+                s.ReverbAmount = Slider("Réverbération", s.ReverbAmount, 0f, 0.6f, 0.05f, "");
+            }
+            GUILayout.Space(12f);
+            float newDb = Slider("Volume général", masterDb, -40f, 0f, 1f, "dB");
+            if (Math.Abs(newDb - masterDb) > 0.01f)
+            {
+                masterDb = newDb;
+                if (core != null) core.MasterGain = Dsp.DbToGain(masterDb);
+            }
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("", GUILayout.Width(LabelWidth));
+            bool test = core != null && core.TestSound;
+            bool newTest = GUILayout.Toggle(test, " Son de test (bruit rose) pour régler le volume");
+            if (core != null && newTest != test) core.TestSound = newTest;
+            GUILayout.EndHorizontal();
+            GUILayout.Space(12f);
+            if (GUILayout.Button("Écouter", GUILayout.Height(44f), GUILayout.Width(270f))) pendingAction = UiAction.Play;
+            GUILayout.EndVertical();
+
+            GUILayout.EndHorizontal();
+        }
+
+        void DrawPlaying()
+        {
+            double t = Math.Min(Time.realtimeSinceStartupAsDouble - playStart, playSettings.DurationSec);
+            bool stopping = renderer != null && renderer.StopRequested;
+            GUILayout.Label(MethodCatalog.Name(playSettings.Method), titleStyle);
+            GUILayout.Label(TimeText(t) + " / " + TimeText(playSettings.DurationSec) + (stopping ? "   (arrêt en cours)" : ""),
+                            bigStyle, GUILayout.Height(70f));
+            GUILayout.Space(10f);
+            if (GUILayout.Button("Arrêter (Échap)", GUILayout.Height(40f), GUILayout.Width(260f))) pendingAction = UiAction.Stop;
+        }
+
+        float Slider(string label, float value, float min, float max, float step, string unit)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, GUILayout.Width(LabelWidth));
+            float v = GUILayout.HorizontalSlider(value, min, max, GUILayout.Width(260f));
+            if (step > 0f) v = Mathf.Round(v / step) * step;
+            v = Mathf.Clamp(v, min, max);
+            string txt = step >= 1f ? v.ToString("0", CultureInfo.InvariantCulture)
+                                    : v.ToString("0.0#", CultureInfo.InvariantCulture).Replace('.', ',');
+            GUILayout.Label("  " + txt + " " + unit, GUILayout.Width(170f));
+            GUILayout.EndHorizontal();
+            return v;
+        }
+
+        int Choice(string label, int value, string[] options)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, GUILayout.Width(LabelWidth));
+            int v = GUILayout.Toolbar(Mathf.Clamp(value, 0, options.Length - 1), options,
+                                      GUILayout.Width(Mathf.Min(540f, 170f * options.Length)));
+            GUILayout.EndHorizontal();
+            return v;
+        }
+
+        static string TimeText(double seconds)
+        {
+            int s = Math.Max(0, (int)Math.Floor(seconds));
+            return (s / 60).ToString("00", CultureInfo.InvariantCulture) + ":" + (s % 60).ToString("00", CultureInfo.InvariantCulture);
         }
     }
 }

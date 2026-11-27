@@ -11,6 +11,8 @@ namespace VectionAudio
     public sealed class AudioEngineCore
     {
         const float LimiterThreshold = 0.89f;          // -1 dBFS
+        const float TestNoiseRms = SoundSynth.TargetRms * 1.4f;
+        const float PinkRms = 0.1946f;                 // niveau efficace mesuré de PinkNoise
 
         public readonly int SampleRate;
 
@@ -19,6 +21,10 @@ namespace VectionAudio
         StimulusRenderer previous;
         volatile float masterTarget = 0.5f;
         float masterCurrent = 0.5f;
+        volatile bool testOn;
+        float testEnv;
+        readonly float testSmooth;
+        readonly PinkNoise testNoise = new PinkNoise(4242);
         float[] bufL = new float[4096], bufR = new float[4096];
         float limGain = 1f;
         readonly float limRelease;
@@ -28,6 +34,7 @@ namespace VectionAudio
         {
             SampleRate = sampleRate;
             limRelease = 1f - (float)Math.Exp(-1.0 / (0.05 * sampleRate));
+            testSmooth = 1f - (float)Math.Exp(-1.0 / (0.03 * sampleRate));
         }
 
         /// <summary>Volume général (gain linéaire, 0 à 1).</summary>
@@ -35,6 +42,12 @@ namespace VectionAudio
         {
             get { return masterTarget; }
             set { masterTarget = Dsp.Clamp(value, 0f, 1f); }
+        }
+
+        public bool TestSound
+        {
+            get { return testOn; }
+            set { testOn = value; }
         }
 
         /// <summary>Nombre d'appels reçus du système audio (pour vérifier que le son sort bien).</summary>
@@ -91,6 +104,20 @@ namespace VectionAudio
             {
                 previous.Render(bufL, bufR, frames);
                 if (previous.Finished) previous = null;
+            }
+
+            // bruit rose de test (réglage du volume)
+            if (testOn || testEnv > 1e-4f)
+            {
+                float target = testOn ? 1f : 0f;
+                float g = TestNoiseRms / PinkRms;
+                for (int f = 0; f < frames; f++)
+                {
+                    testEnv += (target - testEnv) * testSmooth;
+                    float v = testNoise.Next() * g * testEnv;
+                    bufL[f] += v;
+                    bufR[f] += v;
+                }
             }
 
             // volume général (rampe sur le bloc), limiteur, écriture entrelacée

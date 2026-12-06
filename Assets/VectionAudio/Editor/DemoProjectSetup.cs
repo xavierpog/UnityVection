@@ -9,7 +9,7 @@ namespace VectionAudio.EditorTools
 {
     /// <summary>
     /// À la première ouverture du projet : crée la scène de démo, l'ouvre et l'ajoute à la liste
-    /// des scènes du build. Menu « Vection » pour recréer la scène.
+    /// des scènes du build. Menu « Vection » pour recréer la scène ou ouvrir le dossier des résultats.
     /// Tout est fait par l'API de Unity (aucun fichier de scène écrit à la main).
     /// </summary>
     [InitializeOnLoad]
@@ -91,5 +91,12 @@ namespace VectionAudio.EditorTools
             EditorBuildSettings.scenes = list.ToArray();
         }
 
+        [MenuItem("Vection/Ouvrir le dossier des résultats")]
+        static void OpenResultsFolder()
+        {
+            string path = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Resultats"));
+            Directory.CreateDirectory(path);
+            EditorUtility.RevealInFinder(path);
+        }
     }
 }

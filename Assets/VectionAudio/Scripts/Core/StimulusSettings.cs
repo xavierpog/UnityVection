@@ -48,6 +48,32 @@ namespace VectionAudio
             get { return !(Method == MethodId.Controle && ControlVariant == 1); }
         }
 
+        static string F(double v) { return v.ToString("0.##", CultureInfo.InvariantCulture); }
+
+        /// <summary>Réglages utiles de la méthode, au format « cle=valeur », pour le fichier de résultats.</summary>
+        public string Describe()
+        {
+            var sb = new StringBuilder();
+            sb.Append("duree_s=").Append(F(DurationSec));
+            if (IsSpatial)
+            {
+                sb.Append(" reverb=").Append(F(ReverbAmount));
+                sb.Append(" sources=").Append(SourceCount);
+            }
+            switch (Method)
+            {
+                case MethodId.RotationContinue:
+                    sb.Append(" vitesse_deg_s=").Append(F(RotationSpeedDegPerSec));
+                    sb.Append(" sens=").Append(RotationDirection > 0 ? "droite" : "gauche");
+                    sb.Append(" rampe_s=").Append(F(RampSec));
+                    break;
+                case MethodId.Controle:
+                    sb.Append(" variante=").Append(ControlVariant == 0 ? "scene_immobile" : "bruit_rose");
+                    break;
+            }
+            sb.Append(" graine=").Append(Seed);
+            return sb.ToString();
+        }
     }
 
     /// <summary>Noms, descriptions et références de chaque méthode (affichés dans l'interface).</summary>

@@ -14,6 +14,9 @@ namespace VectionAudio
         public readonly int SampleRate;
         readonly float[][] loops = new float[FileNames.Length][];
 
+        public float[] Beep { get; private set; }
+        public float[] Chime { get; private set; }
+
         SoundBank(int sampleRate) { SampleRate = sampleRate; }
 
         public float[] Get(SourceKind kind) { return loops[(int)kind]; }
@@ -28,6 +31,8 @@ namespace VectionAudio
                 bank.loops[i] = SoundSynth.Synthesize((SourceKind)i, sampleRate, LoopSeconds, 100 + 17 * i);
                 if (progress != null) progress((i + 1f) / steps);
             }
+            bank.Beep = SoundSynth.Beep(sampleRate, 800.0, 0.15);
+            bank.Chime = SoundSynth.Chime(sampleRate);
             if (progress != null) progress(1f);
             return bank;
         }

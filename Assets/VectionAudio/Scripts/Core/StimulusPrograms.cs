@@ -98,6 +98,9 @@ namespace VectionAudio
             switch (s.Method)
             {
                 case MethodId.RotationContinue: return new ContinuousRotationProgram(s, bank, emit);
+                case MethodId.ViragesAnnonces:
+                case MethodId.ViragesImprevisibles:
+                case MethodId.IndicesTrompeurs: return new TurnsProgram(s, bank, emit);
                 default: return new ControlProgram(s, bank, emit);
             }
         }
@@ -121,6 +124,129 @@ namespace VectionAudio
         public override void Control(double t)
         {
             ListenerYawDeg = speed * Dsp.RampIntegral(t, ramp);
+        }
+    }
+
+    /// <summary>
+    /// 3, 4 et 5. Des virages de la tête, séparés par des pauses.
+    /// Annoncés : un bip latéralisé précède chaque virage (même côté).
+    /// Imprévisibles : pauses et sens au hasard, sans bip.
+    /// Indices trompeurs : le bip est suivi du virage annoncé seulement selon la fiabilité choisie ;
+    /// sinon le virage n'arrive pas (« absent ») ou part dans l'autre sens (« inverse »).
+    /// </summary>
+    public sealed class TurnsProgram : StimulusProgram
+    {
+        struct Turn
+        {
+            public double Start;
+            public int Dir;          // +1 droite, -1 gauche, 0 aucun virage (indice trompeur « absent »)
+            public double CueTime;   // < 0 : pas de bip
+            public int CueSide;
+            public string Outcome;
+        }
+
+        const double CueAzimuthDeg = 70.0;
+        const double CueDistance = 1.5;
+
+        readonly List<Turn> turns = new List<Turn>();
+        readonly double angle, duration;
+        readonly BinauralVoice cue;
+        int nextCue, nextStartEvent, current;
+        double completedYaw;
+        int cueSide = 1;
+
+        public int TurnCount { get { return turns.Count; } }
+
+        public TurnsProgram(StimulusSettings s, SoundBank bank, Action<double, string, string> emit)
+            : base(s, bank, emit)
+        {
+            AddRing(S.SourceCount);
+            angle = S.TurnAngleDeg;
+            duration = Math.Max(0.5, S.TurnDurationSec);
+            cue = new BinauralVoice(SR, Bank.Beep, false, 0);
+            cue.Label = "indice";
+            Voices.Add(cue);
+            BuildPlan();
+            Emit(0.0, "plan", "virages=" + turns.Count + " angle_deg=" + F(angle) + " duree_virage_s=" + F(duration));
+        }
+
+        int RandomDirection(ref int lastDir, ref int run)
+        {
+            int dir = Rng.NextDouble() < 0.5 ? -1 : 1;
+            if (dir == lastDir && run >= 3) dir = -dir;      // pas plus de 3 virages de suite du même côté
+            run = dir == lastDir ? run + 1 : 1;
+            lastDir = dir;
+            return dir;
+        }
+
+        void BuildPlan()
+        {
+            bool cues = S.Method != MethodId.ViragesImprevisibles;
+            double lead = Math.Max(0.5, S.CueLeadSec);
+            double end = S.DurationSec - StimulusRenderer.FadeOutSec - 1.0;
+            double t = cues ? Math.Max(5.0, lead + StimulusRenderer.FadeInSec + 1.0) : Rng.Range(4.0, 8.0);
+            int lastDir = 0, run = 0;
+            while (t + duration <= end)
+            {
+                int dir = RandomDirection(ref lastDir, ref run);
+                var turn = new Turn { Start = t, Dir = dir, CueTime = -1.0, CueSide = 0, Outcome = "sans_indice" };
+                if (cues)
+                {
+                    turn.CueTime = t - lead;
+                    turn.CueSide = dir;
+                    turn.Outcome = "valide";
+                    if (S.Method == MethodId.IndicesTrompeurs && Rng.NextDouble() >= S.CueReliability)
+                    {
+                        if (Rng.NextDouble() < 0.5) { turn.Dir = 0; turn.Outcome = "absent"; }
+                        else { turn.Dir = -dir; turn.Outcome = "inverse"; }
+                    }
+                }
+                turns.Add(turn);
+                double rest = S.Method == MethodId.ViragesImprevisibles
+                    ? Rng.Range(Math.Min(S.RandomRestMinSec, S.RandomRestMaxSec), Math.Max(S.RandomRestMinSec, S.RandomRestMaxSec))
+                    : S.RegularRestSec;
+                t += duration + Math.Max(0.5, rest);
+            }
+        }
+
+        public override void Control(double t)
+        {
+            // bips d'annonce
+            while (nextCue < turns.Count && (turns[nextCue].CueTime < 0.0 || t >= turns[nextCue].CueTime))
+            {
+                Turn tr = turns[nextCue];
+                if (tr.CueTime >= 0.0)
+                {
+                    cueSide = tr.CueSide;
+                    cue.Trigger();
+                    Emit(tr.CueTime, "indice", "cote=" + Side(tr.CueSide) + " suite=" + tr.Outcome);
+                }
+                nextCue++;
+            }
+
+            // orientation de la tête : virages terminés + fraction du virage en cours
+            while (current < turns.Count && t >= turns[current].Start + duration)
+            {
+                completedYaw += turns[current].Dir * angle;
+                current++;
+            }
+            double yaw = completedYaw;
+            if (current < turns.Count && t >= turns[current].Start)
+                yaw += turns[current].Dir * angle * Dsp.TurnShape((t - turns[current].Start) / duration);
+            ListenerYawDeg = yaw;
+
+            while (nextStartEvent < turns.Count && t >= turns[nextStartEvent].Start)
+            {
+                Turn tr = turns[nextStartEvent];
+                if (tr.Dir == 0) Emit(tr.Start, "virage_absent", "annonce=" + Side(tr.CueSide));
+                else Emit(tr.Start, "virage", "sens=" + Side(tr.Dir) + " angle_deg=" + F(angle) + " suite=" + tr.Outcome);
+                nextStartEvent++;
+            }
+
+            // le bip reste attaché à la tête, à 70° du côté annoncé
+            double a = (ListenerYawDeg + cueSide * CueAzimuthDeg) * Dsp.DegToRad;
+            cue.X = ListenerX + CueDistance * Math.Sin(a);
+            cue.Z = ListenerZ + CueDistance * Math.Cos(a);
         }
     }
 

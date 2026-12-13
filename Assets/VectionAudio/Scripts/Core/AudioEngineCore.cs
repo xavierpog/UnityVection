@@ -4,9 +4,9 @@ using System.Threading;
 namespace VectionAudio
 {
     /// <summary>
-    /// Mélangeur final, appelé sur le fil audio : son en cours, volume général,
-    /// limiteur de sécurité, puis écriture dans le tampon de sortie.
-    /// Le fil principal ne fait qu'envoyer des commandes (Play, StopAll).
+    /// Mélangeur final, appelé sur le fil audio : essai en cours, carillon FMS, bruit de test,
+    /// volume général, limiteur de sécurité, puis écriture dans le tampon de sortie.
+    /// Le fil principal ne fait qu'envoyer des commandes (Play, StopAll, PlayChime, TestSound).
     /// </summary>
     public sealed class AudioEngineCore
     {
@@ -21,6 +21,9 @@ namespace VectionAudio
         StimulusRenderer previous;
         volatile float masterTarget = 0.5f;
         float masterCurrent = 0.5f;
+        int chimeRequests;
+        int chimePos = -1;
+        readonly float[] chime;
         volatile bool testOn;
         float testEnv;
         readonly float testSmooth;
@@ -30,9 +33,10 @@ namespace VectionAudio
         readonly float limRelease;
         long callbacks;
 
-        public AudioEngineCore(int sampleRate)
+        public AudioEngineCore(int sampleRate, float[] chimeSound)
         {
             SampleRate = sampleRate;
+            chime = chimeSound;
             limRelease = 1f - (float)Math.Exp(-1.0 / (0.05 * sampleRate));
             testSmooth = 1f - (float)Math.Exp(-1.0 / (0.03 * sampleRate));
         }
@@ -69,6 +73,8 @@ namespace VectionAudio
             if (c != null) c.RequestStop();
         }
 
+        public void PlayChime() { Interlocked.Increment(ref chimeRequests); }
+
         /// <summary>Appelé par Unity sur le fil audio (OnAudioFilterRead) ou par les tests hors ligne.</summary>
         public void Process(float[] data, int channels)
         {
@@ -104,6 +110,19 @@ namespace VectionAudio
             {
                 previous.Render(bufL, bufR, frames);
                 if (previous.Finished) previous = null;
+            }
+
+            // carillon d'invitation à la cote FMS
+            if (Interlocked.Exchange(ref chimeRequests, 0) > 0 && chime != null) chimePos = 0;
+            if (chimePos >= 0 && chime != null)
+            {
+                for (int f = 0; f < frames; f++)
+                {
+                    if (chimePos >= chime.Length) { chimePos = -1; break; }
+                    float v = chime[chimePos++];
+                    bufL[f] += v;
+                    bufR[f] += v;
+                }
             }
 
             // bruit rose de test (réglage du volume)

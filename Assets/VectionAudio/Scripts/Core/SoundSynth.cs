@@ -332,5 +332,55 @@ namespace VectionAudio
             }
         }
 
+        // ------------------------------------------------------------------ sons ponctuels
+
+        /// <summary>Bip d'annonce (800 Hz, 150 ms), comme dans Bao et al. (2026).</summary>
+        public static float[] Beep(int sr, double freq, double dur)
+        {
+            int len = Math.Max(1, (int)(dur * sr));
+            float[] o = new float[len];
+            int ramp = Math.Max(1, (int)(0.01 * sr));
+            for (int k = 0; k < len; k++)
+            {
+                double env = 1.0;
+                if (k < ramp) env = Dsp.RaisedCos01((double)k / ramp);
+                else if (k > len - 1 - ramp) env = Dsp.RaisedCos01((double)(len - 1 - k) / ramp);
+                o[k] = (float)(env * Math.Sin(Dsp.TwoPi * freq * k / sr));
+            }
+            NormalizeInPlace(o, TargetRms * 1.4f);
+            return o;
+        }
+
+        /// <summary>Petit carillon à deux notes qui invite à donner la cote de malaise (FMS).</summary>
+        public static float[] Chime(int sr)
+        {
+            double[] notes = { 659.25, 880.0 };
+            double noteDur = 0.6, gap = 0.22;
+            int len = (int)((gap + noteDur * 2.0) * sr);
+            float[] o = new float[len];
+            for (int nIdx = 0; nIdx < notes.Length; nIdx++)
+            {
+                int start = (int)(nIdx * gap * sr);
+                int noteLen = (int)(noteDur * 1.5 * sr);
+                for (int k = 0; k < noteLen && start + k < len; k++)
+                {
+                    double t = (double)k / sr;
+                    double env = Math.Exp(-t / 0.18) * (1.0 - Math.Exp(-t / 0.004));
+                    double f = notes[nIdx];
+                    double s = Math.Sin(Dsp.TwoPi * f * t) + 0.3 * Math.Sin(Dsp.TwoPi * 2.0 * f * t) + 0.1 * Math.Sin(Dsp.TwoPi * 3.0 * f * t);
+                    o[start + k] += (float)(env * s);
+                }
+            }
+            // fondu final pour éviter tout clic
+            int tail = (int)(0.05 * sr);
+            for (int k = 0; k < tail; k++) o[len - 1 - k] *= (float)k / tail;
+            float peak = Dsp.Peak(o);
+            if (peak > 0f)
+            {
+                float g = 0.25f / peak;
+                for (int i = 0; i < len; i++) o[i] *= g;
+            }
+            return o;
+        }
     }
 }

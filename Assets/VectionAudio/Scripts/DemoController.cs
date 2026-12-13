@@ -10,8 +10,8 @@ namespace VectionAudio
 {
     /// <summary>
     /// Interface de la démo (IMGUI : rien à installer, fonctionne avec n'importe quel réglage d'entrée).
-    /// Déroulement : choix de la méthode et des réglages, décompte, essai (ESPACE = vection),
-    /// résumé de fin d'essai, enregistrement dans des CSV locaux.
+    /// Déroulement : choix de la méthode et des réglages, décompte, essai (ESPACE = vection,
+    /// chiffres + Entrée = cote FMS), questions de fin d'essai, enregistrement dans des CSV locaux.
     /// </summary>
     [RequireComponent(typeof(AudioEngine))]
     public sealed class DemoController : MonoBehaviour
@@ -28,10 +28,13 @@ namespace VectionAudio
 
         const float CountdownSec = 5f;
         const float LabelWidth = 250f;
+        static readonly int[] FmsIntervals = { 0, 30, 60 };
+        static readonly string[] FmsIntervalLabels = { "Jamais", "Toutes les 30 s", "Toutes les 60 s" };
         static readonly string[] TrialHeader =
         {
             "session", "participant", "essai", "date_heure", "methode", "reglages", "duree_prevue_s", "duree_reelle_s",
-            "arret_anticipe", "vection_premier_appui_s", "vection_duree_totale_s", "vection_nb_appuis"
+            "arret_anticipe", "vection_premier_appui_s", "vection_duree_totale_s", "vection_nb_appuis", "fms_max",
+            "fms_finale", "fms_au_fil_du_temps"
         };
         static readonly string[] EventHeader = { "session", "participant", "essai", "temps_s", "evenement", "details" };
 
@@ -40,6 +43,7 @@ namespace VectionAudio
         string participant = "P01";
         string seedText = "";
         float masterDb = -6f;
+        int fmsIntervalIndex = 2;
 
         // ----- état
         State state = State.Loading;
@@ -61,7 +65,7 @@ namespace VectionAudio
         StimulusRenderer renderer;
         StimulusSettings trialSettings;
         bool isPreview;
-        double countdownStart, trialStart;
+        double countdownStart, trialStart, lastChimeTime;
         string trialClock = "";
         double trialDuration = -1.0;
         bool stoppedEarly;
@@ -71,7 +75,17 @@ namespace VectionAudio
         double vectionPressTime, vectionTotal, vectionOnset = -1.0;
         int vectionCount;
 
+        // cote FMS (0 à 20)
+        bool fmsPending;
+        double fmsPromptTime;
+        string fmsInput = "";
+        int fmsMax = -1, fmsLast = -1;
+        readonly List<string> fmsValues = new List<string>();
+
         readonly List<LoggedEvent> events = new List<LoggedEvent>();
+
+        // question de fin d'essai
+        float ratingFmsFinal;
 
         // affichage
         string status = "";
@@ -183,7 +197,7 @@ namespace VectionAudio
                 return;
             }
             bank = loadedBank;
-            core = new AudioEngineCore(sampleRate);
+            core = new AudioEngineCore(sampleRate, bank.Chime);
             core.MasterGain = Dsp.DbToGain(masterDb);
             engine.Attach(core);
             state = State.Setup;
@@ -248,6 +262,11 @@ namespace VectionAudio
             vectionTotal = 0.0;
             vectionOnset = -1.0;
             vectionCount = 0;
+            fmsPending = false;
+            fmsInput = "";
+            fmsMax = -1;
+            fmsLast = -1;
+            fmsValues.Clear();
             events.Clear();
             stoppedEarly = false;
             trialDuration = -1.0;
@@ -268,6 +287,7 @@ namespace VectionAudio
         void BeginPlayback(double now)
         {
             trialStart = now;
+            lastChimeTime = 0.0;
             trialClock = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
             state = State.Running;
             core.Play(renderer);
@@ -276,7 +296,20 @@ namespace VectionAudio
 
         void UpdateRunning(double now)
         {
+            double t = now - trialStart;
             DrainRendererEvents();
+            int interval = FmsIntervals[fmsIntervalIndex];
+            if (!isPreview && interval > 0 && renderer != null && !renderer.StopRequested
+                && t >= lastChimeTime + interval && t < trialSettings.DurationSec - 3.0)
+            {
+                lastChimeTime += interval;
+                if (fmsPending) AddEvent(t, "fms_sans_reponse", "invite_s=" + ResultsLogger.Num(fmsPromptTime, 1));
+                core.PlayChime();
+                fmsPending = true;
+                fmsPromptTime = t;
+                fmsInput = "";
+                AddEvent(t, "invite_fms", "");
+            }
             if (renderer == null || renderer.Finished) EndTrial(now);
         }
 
@@ -317,6 +350,7 @@ namespace VectionAudio
             }).ToList();
             if (!logger.AppendRows("evenements.csv", EventHeader, rows)) SetStatus("Attention : " + logger.LastError);
             events.Clear();
+            ratingFmsFinal = fmsLast >= 0 ? fmsLast : 0;
             state = State.Rating;
         }
 
@@ -331,7 +365,10 @@ namespace VectionAudio
                     MethodCatalog.Code(s.Method), s.Describe(), ResultsLogger.Num(s.DurationSec, 1),
                     ResultsLogger.Num(trialDuration, 1), stoppedEarly ? "oui" : "non",
                     vectionOnset >= 0.0 ? ResultsLogger.Num(vectionOnset, 2) : "",
-                    ResultsLogger.Num(vectionTotal, 2), vectionCount.ToString(CultureInfo.InvariantCulture)
+                    ResultsLogger.Num(vectionTotal, 2), vectionCount.ToString(CultureInfo.InvariantCulture),
+                    fmsMax >= 0 ? fmsMax.ToString(CultureInfo.InvariantCulture) : "",
+                    Mathf.RoundToInt(ratingFmsFinal).ToString(CultureInfo.InvariantCulture),
+                    string.Join(" ", fmsValues.ToArray())
                 };
                 bool ok = logger.AppendRows("essais.csv", TrialHeader, new List<string[]> { row });
                 SetStatus(ok ? "Essai " + trialNumber + " enregistré (essais.csv)." : "Attention : " + logger.LastError);
@@ -378,6 +415,32 @@ namespace VectionAudio
             AddEvent(t, "vection_fin", "duree_s=" + ResultsLogger.Num(d, 2));
         }
 
+        void CommitFms(double t)
+        {
+            if (fmsInput.Length == 0) return;
+            int v;
+            if (int.TryParse(fmsInput, NumberStyles.Integer, CultureInfo.InvariantCulture, out v) && v >= 0 && v <= 20)
+            {
+                fmsLast = v;
+                if (v > fmsMax) fmsMax = v;
+                fmsValues.Add(Mathf.RoundToInt((float)t) + "s=" + v);
+                AddEvent(t, "fms", "valeur=" + v + (fmsPending ? " delai_reponse_s=" + ResultsLogger.Num(t - fmsPromptTime, 1) : " spontanee"));
+                fmsPending = false;
+            }
+            else
+            {
+                SetStatus("Cote FMS invalide : entrez un nombre de 0 à 20.");
+            }
+            fmsInput = "";
+        }
+
+        static int DigitOf(KeyCode k)
+        {
+            if (k >= KeyCode.Alpha0 && k <= KeyCode.Alpha9) return k - KeyCode.Alpha0;
+            if (k >= KeyCode.Keypad0 && k <= KeyCode.Keypad9) return k - KeyCode.Keypad0;
+            return -1;
+        }
+
         // ------------------------------------------------------------------ clavier
 
         void HandleKeys(Event e)
@@ -390,6 +453,25 @@ namespace VectionAudio
                     if (e.keyCode == KeyCode.Space)
                     {
                         if (!vectionHeld) VectionPress(t);
+                        e.Use();
+                        return;
+                    }
+                    if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
+                    {
+                        CommitFms(t);
+                        e.Use();
+                        return;
+                    }
+                    if (e.keyCode == KeyCode.Backspace)
+                    {
+                        if (fmsInput.Length > 0) fmsInput = fmsInput.Substring(0, fmsInput.Length - 1);
+                        e.Use();
+                        return;
+                    }
+                    int d = DigitOf(e.keyCode);
+                    if (d >= 0)
+                    {
+                        if (fmsInput.Length < 2) fmsInput += d.ToString(CultureInfo.InvariantCulture);
                         e.Use();
                         return;
                     }
@@ -522,6 +604,25 @@ namespace VectionAudio
                                                  s.RotationDirection > 0 ? 1 : 0, new[] { "la gauche", "la droite" }) == 1 ? 1 : -1;
                     s.RampSec = Slider("Montée en vitesse", s.RampSec, 0f, 10f, 0.5f, "s");
                     break;
+                case MethodId.ViragesAnnonces:
+                case MethodId.ViragesImprevisibles:
+                case MethodId.IndicesTrompeurs:
+                    s.TurnAngleDeg = Slider("Angle de chaque virage", s.TurnAngleDeg, 30f, 180f, 15f, "degrés");
+                    s.TurnDurationSec = Slider("Durée d'un virage", s.TurnDurationSec, 1f, 8f, 0.5f, "s");
+                    if (s.Method == MethodId.ViragesImprevisibles)
+                    {
+                        s.RandomRestMinSec = Slider("Pause minimale", s.RandomRestMinSec, 1f, 15f, 0.5f, "s");
+                        s.RandomRestMaxSec = Slider("Pause maximale", s.RandomRestMaxSec, 2f, 30f, 0.5f, "s");
+                        if (s.RandomRestMaxSec < s.RandomRestMinSec) s.RandomRestMaxSec = s.RandomRestMinSec;
+                    }
+                    else
+                    {
+                        s.RegularRestSec = Slider("Pause entre les virages", s.RegularRestSec, 2f, 20f, 0.5f, "s");
+                        s.CueLeadSec = Slider("Avance du bip", s.CueLeadSec, 0.5f, 4f, 0.5f, "s");
+                    }
+                    if (s.Method == MethodId.IndicesTrompeurs)
+                        s.CueReliability = Slider("Bips suivis du bon virage", s.CueReliability * 100f, 0f, 100f, 10f, "%") / 100f;
+                    break;
                 case MethodId.Controle:
                     s.ControlVariant = Choice("Variante", s.ControlVariant, new[] { "Sons immobiles", "Bruit rose" });
                     break;
@@ -546,6 +647,7 @@ namespace VectionAudio
             GUILayout.Label("Code du participant", GUILayout.Width(LabelWidth));
             participant = GUILayout.TextField(participant, 24, GUILayout.Width(200f));
             GUILayout.EndHorizontal();
+            fmsIntervalIndex = Choice("Demander la cote FMS", fmsIntervalIndex, FmsIntervalLabels);
             float newDb = Slider("Volume général", masterDb, -40f, 0f, 1f, "dB");
             if (Math.Abs(newDb - masterDb) > 0.01f)
             {
@@ -592,8 +694,17 @@ namespace VectionAudio
                             + (vectionOnset >= 0.0 ? ResultsLogger.Num(vectionOnset, 1) + " s" : "aucun"), wrapStyle);
             GUILayout.Space(10f);
 
+            GUI.backgroundColor = fmsPending ? new Color(1f, 0.8f, 0.2f) : new Color(0.4f, 0.4f, 0.4f);
+            string fmsText = fmsPending
+                ? "Cote FMS demandée. Tapez 0 à 20 puis Entrée.   " + (fmsInput.Length > 0 ? fmsInput : "_")
+                : "Dernière cote FMS " + (fmsLast >= 0 ? fmsLast.ToString(CultureInfo.InvariantCulture) : "aucune")
+                  + (fmsInput.Length > 0 ? "   (saisie " + fmsInput + ")" : "");
+            GUILayout.Box(fmsText, boxStyle, GUILayout.Height(56f), GUILayout.ExpandWidth(true));
             GUI.backgroundColor = old;
-            GUILayout.Label("ESPACE (maintenir) = la personne sent qu'elle bouge   •   Échap = arrêt avec un fondu de 2 s", smallStyle);
+
+            GUILayout.Space(10f);
+            GUILayout.Label("ESPACE (maintenir) = la personne sent qu'elle bouge   •   chiffres puis Entrée = cote FMS "
+                            + "(0 aucun malaise, 20 malaise sévère)   •   Échap = arrêt avec un fondu de 2 s", smallStyle);
             GUILayout.Space(8f);
             if (GUILayout.Button(isPreview ? "Arrêter l'aperçu (Échap)" : "Arrêter l'essai (Échap)", GUILayout.Height(40f), GUILayout.Width(260f)))
                 pendingAction = UiAction.StopTrial;
@@ -604,7 +715,11 @@ namespace VectionAudio
             GUILayout.Label("Fin de l'essai " + trialNumber + "   •   " + MethodCatalog.Name(trialSettings.Method)
                             + (stoppedEarly ? "   (arrêt anticipé)" : ""), titleStyle);
             GUILayout.Label("Vection signalée " + vectionCount + " fois, " + ResultsLogger.Num(vectionTotal, 1) + " s au total, premier appui "
-                            + (vectionOnset >= 0.0 ? "à " + ResultsLogger.Num(vectionOnset, 1) + " s" : "aucun") + ".", wrapStyle);
+                            + (vectionOnset >= 0.0 ? "à " + ResultsLogger.Num(vectionOnset, 1) + " s" : "aucun")
+                            + ".   FMS maximale " + (fmsMax >= 0 ? fmsMax.ToString(CultureInfo.InvariantCulture) : "non mesurée") + ".", wrapStyle);
+            GUILayout.Space(10f);
+            GUILayout.Label("Question à poser à la personne", titleStyle);
+            ratingFmsFinal = Slider("Malaise final (FMS, 0 à 20)", ratingFmsFinal, 0f, 20f, 1f, "");
             GUILayout.Space(14f);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Enregistrer l'essai", GUILayout.Height(44f), GUILayout.Width(270f))) pendingAction = UiAction.SaveRating;

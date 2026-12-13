@@ -61,6 +61,13 @@ namespace VectionAudio
             return 0.5 * ramp + (t - ramp);
         }
 
+        /// <summary>Forme d'un virage : fraction de l'angle total parcourue (0 à 1) à la phase u (0 à 1).</summary>
+        public static double TurnShape(double u)
+        {
+            u = Clamp(u, 0.0, 1.0);
+            return u - Math.Sin(TwoPi * u) / TwoPi;
+        }
+
         public static float Rms(float[] x, int start, int count)
         {
             if (count <= 0) return 0f;

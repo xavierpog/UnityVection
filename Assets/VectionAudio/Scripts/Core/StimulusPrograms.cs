@@ -71,6 +71,7 @@ namespace VectionAudio
             v.X = x;
             v.Z = z;
             v.Label = kind.ToString();
+            v.SourceGain = kind == SourceKind.Moteur ? 0.8f : 1f;
             Voices.Add(v);
             return v;
         }
@@ -98,9 +99,12 @@ namespace VectionAudio
             switch (s.Method)
             {
                 case MethodId.RotationContinue: return new ContinuousRotationProgram(s, bank, emit);
+                case MethodId.ChampIncoherent: return new IncoherentFieldProgram(s, bank, emit);
                 case MethodId.ViragesAnnonces:
                 case MethodId.ViragesImprevisibles:
                 case MethodId.IndicesTrompeurs: return new TurnsProgram(s, bank, emit);
+                case MethodId.DefilementLineaire: return new LinearProgram(s, bank, emit);
+                case MethodId.Glissando: return new GlissandoProgram(s, bank, emit);
                 default: return new ControlProgram(s, bank, emit);
             }
         }
@@ -124,6 +128,35 @@ namespace VectionAudio
         public override void Control(double t)
         {
             ListenerYawDeg = speed * Dsp.RampIntegral(t, ramp);
+        }
+    }
+
+    /// <summary>2. Chaque source tourne à sa propre vitesse, dans son propre sens. La tête ne bouge pas.</summary>
+    public sealed class IncoherentFieldProgram : StimulusProgram
+    {
+        static readonly double[] Factors = { 1.0, -0.65, 0.4, -1.25 };
+        readonly List<double> startAzimuths;
+        readonly double speed, ramp;
+
+        public IncoherentFieldProgram(StimulusSettings s, SoundBank bank, Action<double, string, string> emit)
+            : base(s, bank, emit)
+        {
+            startAzimuths = AddRing(Math.Max(2, S.SourceCount));
+            int dir = S.RotationDirection >= 0 ? 1 : -1;
+            speed = dir * S.RotationSpeedDegPerSec;
+            ramp = Math.Max(0.0, S.RampSec);
+            Emit(0.0, "champ_incoherent", "vitesse_deg_s=" + F(S.RotationSpeedDegPerSec) + " facteurs=1/-0.65/0.4/-1.25");
+        }
+
+        public override void Control(double t)
+        {
+            double g = Dsp.RampIntegral(t, ramp);
+            for (int i = 0; i < Voices.Count; i++)
+            {
+                double a = (startAzimuths[i] + Factors[i] * speed * g) * Dsp.DegToRad;
+                Voices[i].X = RingRadius * Math.Sin(a);
+                Voices[i].Z = RingRadius * Math.Cos(a);
+            }
         }
     }
 
@@ -247,6 +280,144 @@ namespace VectionAudio
             double a = (ListenerYawDeg + cueSide * CueAzimuthDeg) * Dsp.DegToRad;
             cue.X = ListenerX + CueDistance * Math.Sin(a);
             cue.Z = ListenerZ + CueDistance * Math.Cos(a);
+        }
+    }
+
+    /// <summary>6. La tête avance en ligne droite; des sons placés de chaque côté défilent et se recyclent.</summary>
+    public sealed class LinearProgram : StimulusProgram
+    {
+        const int Count = 6;
+        const double Spacing = 5.0, Lateral = 2.0, Window = 15.0, Ramp = 3.0;
+        static readonly SourceKind[] Kinds =
+        {
+            SourceKind.Eau, SourceKind.Oiseaux, SourceKind.Cloches, SourceKind.Horloge, SourceKind.Moteur, SourceKind.Oiseaux
+        };
+        readonly double speed;
+
+        public LinearProgram(StimulusSettings s, SoundBank bank, Action<double, string, string> emit)
+            : base(s, bank, emit)
+        {
+            for (int i = 0; i < Count; i++)
+            {
+                double z = -Window + (i + 0.5) * Spacing;
+                double x = i % 2 == 0 ? -Lateral : Lateral;
+                AddSource(Kinds[i], x, z);
+            }
+            int dir = S.LinearDirection >= 0 ? 1 : -1;
+            speed = dir * S.LinearSpeed;
+            Emit(0.0, "defilement", "vitesse_m_s=" + F(S.LinearSpeed) + " sens=" + (dir > 0 ? "avant" : "arriere"));
+            Control(0.0);
+        }
+
+        public override void Control(double t)
+        {
+            ListenerZ = speed * Dsp.RampIntegral(t, Ramp);
+            for (int i = 0; i < Voices.Count; i++)
+            {
+                BinauralVoice v = Voices[i];
+                double rel = v.Z - ListenerZ;
+                if (rel < -Window) { v.Z += Count * Spacing; v.Snap = true; }
+                else if (rel > Window) { v.Z -= Count * Spacing; v.Snap = true; }
+                rel = v.Z - ListenerZ;
+                v.ProgramGain = (float)(1.0 - Dsp.SmoothStep(Window - 5.0, Window, Math.Abs(rel)));
+            }
+        }
+    }
+
+    /// <summary>
+    /// 7. Glissando de Shepard-Risset : 10 sinusoïdes espacées d'une octave glissent ensemble
+    /// sous une enveloppe fixe en cloche (sur l'échelle des octaves), d'où l'illusion d'une descente
+    /// (ou montée) sans fin. Mêmes réglages que le script Python fourni plus tôt (grille sur do 4,
+    /// 16 Hz à 16,7 kHz, vitesse en octaves par minute). Variante : un simple balayage de fréquence.
+    /// </summary>
+    public sealed class GlissandoProgram : StimulusProgram
+    {
+        const int Octaves = 10;
+        const double FMin = 261.63 / 16.0;
+        const double SweepTop = 1600.0, SweepOctaves = 3.0;
+        const double Ln2 = 0.69314718055994530942;
+
+        readonly double[] pos = new double[Octaves];
+        readonly double[] phase = new double[Octaves];
+        readonly double[] sweepPos = new double[2];
+        readonly double[] sweepPhase = new double[2];
+        readonly double step;          // octaves par échantillon (signé)
+        readonly int dir;
+        readonly double gain;
+
+        public override bool UsesReverb { get { return false; } }
+
+        public GlissandoProgram(StimulusSettings s, SoundBank bank, Action<double, string, string> emit)
+            : base(s, bank, emit)
+        {
+            dir = S.GlissandoDirection < 0 ? -1 : 1;
+            step = dir * Math.Max(0.1, S.GlissandoOctavesPerMin) / 60.0 / SR;
+            for (int k = 0; k < Octaves; k++)
+            {
+                pos[k] = k;
+                phase[k] = Rng.Range(0.0, Dsp.TwoPi);
+            }
+            sweepPos[0] = 0.0;
+            sweepPos[1] = SweepOctaves / 2.0;
+            // niveau efficace théorique : Shepard ~ sqrt(0.5 * 10 * 3/8), balayage ~ sqrt(0.5)
+            gain = S.SimpleSweep ? SoundSynth.TargetRms / Math.Sqrt(0.5) : SoundSynth.TargetRms / Math.Sqrt(0.5 * Octaves * 0.375);
+            gain *= 1.4;   // à peu près le niveau d'une scène de plusieurs sources
+            Emit(0.0, "glissando", "type=" + (S.SimpleSweep ? "balayage" : "shepard-risset")
+                                    + " sens=" + (dir < 0 ? "descendant" : "montant")
+                                    + " octaves_min=" + F(S.GlissandoOctavesPerMin));
+        }
+
+        public override void Control(double t) { }
+
+        public override void RenderDiotic(float[] left, float[] right, int off, int n)
+        {
+            if (!S.SimpleSweep)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double sum = 0.0;
+                    for (int k = 0; k < Octaves; k++)
+                    {
+                        double p = pos[k] + step;
+                        if (p < 0.0) p += Octaves;
+                        else if (p >= Octaves) p -= Octaves;
+                        pos[k] = p;
+                        double f = FMin * Math.Exp(p * Ln2);
+                        double ph = phase[k] + Dsp.TwoPi * f / SR;
+                        if (ph > Dsp.TwoPi) ph -= Dsp.TwoPi;
+                        phase[k] = ph;
+                        double env = 0.5 - 0.5 * Math.Cos(Dsp.TwoPi * p / Octaves);
+                        sum += env * Math.Sin(ph);
+                    }
+                    float v = (float)(sum * gain);
+                    left[off + i] += v;
+                    right[off + i] += v;
+                }
+            }
+            else
+            {
+                double absStep = Math.Abs(step);
+                double fLow = SweepTop / Math.Pow(2.0, SweepOctaves);
+                for (int i = 0; i < n; i++)
+                {
+                    double sum = 0.0;
+                    for (int k = 0; k < 2; k++)
+                    {
+                        double p = sweepPos[k] + absStep;
+                        if (p >= SweepOctaves) p -= SweepOctaves;
+                        sweepPos[k] = p;
+                        double f = dir < 0 ? SweepTop * Math.Exp(-p * Ln2) : fLow * Math.Exp(p * Ln2);
+                        double ph = sweepPhase[k] + Dsp.TwoPi * f / SR;
+                        if (ph > Dsp.TwoPi) ph -= Dsp.TwoPi;
+                        sweepPhase[k] = ph;
+                        double win = Math.Sin(Math.PI * p / SweepOctaves);   // les deux voix se relaient sans clic
+                        sum += win * Math.Sin(ph);
+                    }
+                    float v = (float)(sum * gain);
+                    left[off + i] += v;
+                    right[off + i] += v;
+                }
+            }
         }
     }
 

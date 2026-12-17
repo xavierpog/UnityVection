@@ -89,7 +89,8 @@ namespace VectionAudio
                 case SourceKind.Eau: return Water(sr, seconds, seed);
                 case SourceKind.Cloches: return Bells(sr, seconds, seed);
                 case SourceKind.Oiseaux: return Birds(sr, seconds, seed);
-                default: return Clock(sr, seconds, seed);
+                case SourceKind.Horloge: return Clock(sr, seconds, seed);
+                default: return Engine(sr, seconds, seed);
             }
         }
 
@@ -330,6 +331,58 @@ namespace VectionAudio
                 double attack = 1.0 - Math.Exp(-t / 0.0004);
                 o[Wrap(start + k, n)] += (float)(amp * attack * s);
             }
+        }
+
+        // ------------------------------------------------------------------ moteur
+
+        /// <summary>Moteur au ralenti : explosions régulières filtrées par l'échappement, plus un bruit mécanique.</summary>
+        public static float[] Engine(int sr, double seconds, int seed)
+        {
+            var rng = new FastRandom(seed);
+            int n = (int)(seconds * sr);
+            int x = (int)(LoopCrossfadeSec * sr);
+            float[] b = new float[n + x];
+            var pink = new PinkNoise(seed + 5);
+            var r1 = new Resonator(95.0, 0.040, sr);
+            var r2 = new Resonator(190.0, 0.025, sr);
+            var r3 = new Resonator(420.0, 0.012, sr);
+            float nLp = 0f, nHp = 0f;
+            float cNLp = Dsp.OnePoleCoef(3500.0, sr), cNHp = Dsp.OnePoleCoef(900.0, sr);
+            float outLp = 0f, cOut = Dsp.OnePoleCoef(2500.0, sr);
+            double cycle = 0.0;          // phase des explosions (en cycles)
+            double humPhase = 0.0;
+            double burst = 0.0;          // enveloppe de l'explosion en cours
+            double jitter = 1.0;
+            for (int i = 0; i < b.Length; i++)
+            {
+                double t = (double)i / sr;
+                double f = 27.0 * (1.0 + 0.03 * Math.Sin(Dsp.TwoPi * 0.15 * t) + 0.01 * Math.Sin(Dsp.TwoPi * 0.9 * t)) * jitter;
+                cycle += f / sr;
+                double impulse = 0.0;
+                if (cycle >= 1.0)
+                {
+                    cycle -= 1.0;
+                    impulse = rng.Range(0.8, 1.2);
+                    burst = impulse;
+                    jitter = 1.0 + rng.Range(-0.015, 0.015);
+                }
+                burst *= Math.Exp(-1.0 / (0.004 * sr));
+                double excite = impulse * 8.0 + burst * rng.Bipolar();
+                double exhaust = r1.Process(excite) * 1.0 + r2.Process(excite) * 0.6 + r3.Process(excite) * 0.3;
+                humPhase += Dsp.TwoPi * f / sr;
+                double hum = 0.0;
+                for (int k = 1; k <= 6; k++) hum += Math.Sin(k * humPhase) / k;
+                float p = pink.Next();
+                nLp += cNLp * (p - nLp);
+                nHp += cNHp * (nLp - nHp);
+                double mech = (nLp - nHp) * (0.4 + burst);
+                double s = exhaust * 2.0 + hum * 0.04 + mech * 0.25;
+                outLp += cOut * ((float)s - outLp);
+                b[i] = outLp;
+            }
+            float[] o = CrossfadeLoop(b, n, x);
+            NormalizeInPlace(o, TargetRms);
+            return o;
         }
 
         // ------------------------------------------------------------------ sons ponctuels

@@ -30,11 +30,20 @@ namespace VectionAudio
         const float LabelWidth = 250f;
         static readonly int[] FmsIntervals = { 0, 30, 60 };
         static readonly string[] FmsIntervalLabels = { "Jamais", "Toutes les 30 s", "Toutes les 60 s" };
+        static readonly string[] DirectionChoices =
+        {
+            "Aucune", "Rotation vers la gauche", "Rotation vers la droite", "Vers le haut",
+            "Vers le bas", "Vers l'avant", "Vers l'arrière", "Autre"
+        };
+        static readonly string[] DirectionCodes =
+        {
+            "aucune", "rotation_gauche", "rotation_droite", "haut", "bas", "avant", "arriere", "autre"
+        };
         static readonly string[] TrialHeader =
         {
             "session", "participant", "essai", "date_heure", "methode", "reglages", "duree_prevue_s", "duree_reelle_s",
             "arret_anticipe", "vection_premier_appui_s", "vection_duree_totale_s", "vection_nb_appuis", "fms_max",
-            "fms_finale", "fms_au_fil_du_temps"
+            "fms_finale", "intensite_vection_0_10", "direction_percue", "mouvement_inattendu", "commentaire", "fms_au_fil_du_temps"
         };
         static readonly string[] EventHeader = { "session", "participant", "essai", "temps_s", "evenement", "details" };
 
@@ -84,8 +93,10 @@ namespace VectionAudio
 
         readonly List<LoggedEvent> events = new List<LoggedEvent>();
 
-        // question de fin d'essai
-        float ratingFmsFinal;
+        // questions de fin d'essai
+        float ratingIntensity, ratingFmsFinal;
+        int ratingDirection, ratingUnexpected;
+        string ratingComment = "";
 
         // affichage
         string status = "";
@@ -350,7 +361,11 @@ namespace VectionAudio
             }).ToList();
             if (!logger.AppendRows("evenements.csv", EventHeader, rows)) SetStatus("Attention : " + logger.LastError);
             events.Clear();
+            ratingIntensity = 0f;
+            ratingDirection = 0;
+            ratingUnexpected = 0;
             ratingFmsFinal = fmsLast >= 0 ? fmsLast : 0;
+            ratingComment = "";
             state = State.Rating;
         }
 
@@ -368,7 +383,9 @@ namespace VectionAudio
                     ResultsLogger.Num(vectionTotal, 2), vectionCount.ToString(CultureInfo.InvariantCulture),
                     fmsMax >= 0 ? fmsMax.ToString(CultureInfo.InvariantCulture) : "",
                     Mathf.RoundToInt(ratingFmsFinal).ToString(CultureInfo.InvariantCulture),
-                    string.Join(" ", fmsValues.ToArray())
+                    Mathf.RoundToInt(ratingIntensity).ToString(CultureInfo.InvariantCulture),
+                    DirectionCodes[Mathf.Clamp(ratingDirection, 0, DirectionCodes.Length - 1)],
+                    ratingUnexpected == 1 ? "oui" : "non", ratingComment, string.Join(" ", fmsValues.ToArray())
                 };
                 bool ok = logger.AppendRows("essais.csv", TrialHeader, new List<string[]> { row });
                 SetStatus(ok ? "Essai " + trialNumber + " enregistré (essais.csv)." : "Attention : " + logger.LastError);
@@ -599,8 +616,9 @@ namespace VectionAudio
             switch (s.Method)
             {
                 case MethodId.RotationContinue:
+                case MethodId.ChampIncoherent:
                     s.RotationSpeedDegPerSec = Slider("Vitesse de rotation", s.RotationSpeedDegPerSec, 10f, 120f, 5f, "degrés par s");
-                    s.RotationDirection = Choice("La personne tourne vers",
+                    s.RotationDirection = Choice(s.Method == MethodId.RotationContinue ? "La personne tourne vers" : "Sens de départ",
                                                  s.RotationDirection > 0 ? 1 : 0, new[] { "la gauche", "la droite" }) == 1 ? 1 : -1;
                     s.RampSec = Slider("Montée en vitesse", s.RampSec, 0f, 10f, 0.5f, "s");
                     break;
@@ -623,13 +641,26 @@ namespace VectionAudio
                     if (s.Method == MethodId.IndicesTrompeurs)
                         s.CueReliability = Slider("Bips suivis du bon virage", s.CueReliability * 100f, 0f, 100f, 10f, "%") / 100f;
                     break;
+                case MethodId.DefilementLineaire:
+                    s.LinearSpeed = Slider("Vitesse", s.LinearSpeed, 0.5f, 10f, 0.5f, "m par s");
+                    s.LinearDirection = Choice("La personne", s.LinearDirection > 0 ? 0 : 1, new[] { "avance", "recule" }) == 0 ? 1 : -1;
+                    break;
+                case MethodId.Glissando:
+                    s.SimpleSweep = Choice("Type de son", s.SimpleSweep ? 1 : 0, new[] { "Shepard-Risset", "Balayage simple" }) == 1;
+                    s.GlissandoDirection = Choice("Sens", s.GlissandoDirection < 0 ? 0 : 1, new[] { "descendant", "montant" }) == 0 ? -1 : 1;
+                    s.GlissandoOctavesPerMin = Slider("Vitesse", s.GlissandoOctavesPerMin, 2f, 24f, 1f, "octaves par min");
+                    break;
                 case MethodId.Controle:
                     s.ControlVariant = Choice("Variante", s.ControlVariant, new[] { "Sons immobiles", "Bruit rose" });
                     break;
             }
             if (s.IsSpatial)
             {
-                s.SourceCount = Mathf.RoundToInt(Slider("Nombre de sons autour", s.SourceCount, 1f, 4f, 1f, ""));
+                if (s.Method != MethodId.DefilementLineaire)
+                {
+                    float minSources = s.Method == MethodId.ChampIncoherent ? 2f : 1f;
+                    s.SourceCount = Mathf.RoundToInt(Slider("Nombre de sons autour", s.SourceCount, minSources, 4f, 1f, ""));
+                }
                 s.ReverbAmount = Slider("Réverbération", s.ReverbAmount, 0f, 0.6f, 0.05f, "");
             }
             GUILayout.BeginHorizontal();
@@ -648,6 +679,7 @@ namespace VectionAudio
             participant = GUILayout.TextField(participant, 24, GUILayout.Width(200f));
             GUILayout.EndHorizontal();
             fmsIntervalIndex = Choice("Demander la cote FMS", fmsIntervalIndex, FmsIntervalLabels);
+            settings.Output = (OutputMode)Choice("Écoute", (int)settings.Output, new[] { "Casque (binaural)", "Haut-parleurs" });
             float newDb = Slider("Volume général", masterDb, -40f, 0f, 1f, "dB");
             if (Math.Abs(newDb - masterDb) > 0.01f)
             {
@@ -718,8 +750,18 @@ namespace VectionAudio
                             + (vectionOnset >= 0.0 ? "à " + ResultsLogger.Num(vectionOnset, 1) + " s" : "aucun")
                             + ".   FMS maximale " + (fmsMax >= 0 ? fmsMax.ToString(CultureInfo.InvariantCulture) : "non mesurée") + ".", wrapStyle);
             GUILayout.Space(10f);
-            GUILayout.Label("Question à poser à la personne", titleStyle);
+            GUILayout.Label("Questions à poser à la personne", titleStyle);
+            ratingIntensity = Slider("Intensité de la vection (0 à 10)", ratingIntensity, 0f, 10f, 1f, "");
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Direction du mouvement perçu", GUILayout.Width(LabelWidth));
+            ratingDirection = GUILayout.SelectionGrid(ratingDirection, DirectionChoices, 4, GUILayout.Width(680f));
+            GUILayout.EndHorizontal();
+            ratingUnexpected = Choice("Mouvement inattendu ressenti ?", ratingUnexpected, new[] { "Non", "Oui" });
             ratingFmsFinal = Slider("Malaise final (FMS, 0 à 20)", ratingFmsFinal, 0f, 20f, 1f, "");
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Commentaire", GUILayout.Width(LabelWidth));
+            ratingComment = GUILayout.TextField(ratingComment, 300, GUILayout.Width(680f));
+            GUILayout.EndHorizontal();
             GUILayout.Space(14f);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Enregistrer l'essai", GUILayout.Height(44f), GUILayout.Width(270f))) pendingAction = UiAction.SaveRating;

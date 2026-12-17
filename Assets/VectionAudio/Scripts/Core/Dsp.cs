@@ -48,6 +48,13 @@ namespace VectionAudio
             return 0.5 - 0.5 * Math.Cos(Math.PI * x);
         }
 
+        /// <summary>Transition douce de 0 (x = a) à 1 (x = b).</summary>
+        public static double SmoothStep(double a, double b, double x)
+        {
+            double t = Clamp((x - a) / (b - a), 0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        }
+
         /// <summary>
         /// Intégrale de la rampe RaisedCos01(t / ramp) entre 0 et t.
         /// Donne la distance parcourue (ou l'angle tourné) quand la vitesse

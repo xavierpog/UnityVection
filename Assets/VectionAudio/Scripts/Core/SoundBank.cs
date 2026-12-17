@@ -9,7 +9,7 @@ namespace VectionAudio
     public sealed class SoundBank
     {
         public const double LoopSeconds = 40.0;
-        public static readonly string[] FileNames = { "eau", "cloches", "oiseaux", "horloge" };
+        public static readonly string[] FileNames = { "eau", "cloches", "oiseaux", "horloge", "moteur" };
 
         public readonly int SampleRate;
         readonly float[][] loops = new float[FileNames.Length][];

@@ -69,6 +69,8 @@ namespace VectionAudio
 
         /// <summary>
         /// Ajoute des lignes à un fichier CSV (l'en-tête est écrit si le fichier n'existe pas).
+        /// Si le fichier est verrouillé (ouvert dans Excel, par exemple), les lignes vont dans
+        /// un fichier de secours daté, pour ne rien perdre.
         /// </summary>
         public bool AppendRows(string fileName, string[] header, IList<string[]> rows)
         {
@@ -85,6 +87,18 @@ namespace VectionAudio
             catch (Exception e)
             {
                 LastError = e.Message;
+                try
+                {
+                    string backup = Path.Combine(Folder, Path.GetFileNameWithoutExtension(fileName) + "_secours_"
+                                    + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".csv");
+                    WriteWithHeader(backup, header, sb.ToString());
+                    LastError = "Fichier « " + fileName + " » verrouillé (ouvert dans Excel ?). Lignes écrites dans "
+                                + Path.GetFileName(backup);
+                }
+                catch (Exception e2)
+                {
+                    LastError = e2.Message;
+                }
                 return false;
             }
         }

@@ -38,6 +38,15 @@ namespace VectionAudio
             core = null;
         }
 
+        /// <summary>Relance l'AudioSource (après un changement de périphérique audio, par exemple).</summary>
+        public void Restart()
+        {
+            AudioSource src = GetComponent<AudioSource>();
+            if (src == null) return;
+            src.Stop();
+            src.Play();
+        }
+
         void OnAudioFilterRead(float[] data, int channels)
         {
             AudioEngineCore c = core;

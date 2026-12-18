@@ -17,7 +17,7 @@ namespace VectionAudio
     public sealed class DemoController : MonoBehaviour
     {
         enum State { Loading, Setup, Countdown, Running, Rating, Error }
-        enum UiAction { None, StartTrial, StartPreview, StopTrial, SaveRating, DiscardRating, NewSeed, Retry }
+        enum UiAction { None, StartTrial, StartPreview, StopTrial, SaveRating, DiscardRating, NewSeed, Retry, Quit }
 
         struct LoggedEvent
         {
@@ -66,6 +66,8 @@ namespace VectionAudio
         volatile SoundBank loadedBank;
         volatile string loadError;
         volatile int loadGeneration;
+        volatile bool audioConfigChanged;
+        bool resumeRating;
         string errorMessage = "";
 
         ResultsLogger logger;
@@ -102,6 +104,9 @@ namespace VectionAudio
         string status = "";
         double statusTime = -100.0;
         bool statusVisible;
+        long lastCallbacks;
+        double lastCallbackCheck;
+        bool audioSilent;
         bool clearFocus;
         Vector2 paramScroll;
         string[] methodNames;
@@ -126,14 +131,27 @@ namespace VectionAudio
             string primary = null;
             try { primary = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Resultats")); }
             catch (Exception) { primary = null; }
-            logger = new ResultsLogger(primary);
+            string fallback = Path.Combine(Application.persistentDataPath, "Resultats");
+            logger = new ResultsLogger(primary, fallback);
 
+            AudioSettings.OnAudioConfigurationChanged += OnAudioConfigurationChanged;
             StartLoading();
         }
 
         void OnDestroy()
         {
+            AudioSettings.OnAudioConfigurationChanged -= OnAudioConfigurationChanged;
             if (core != null) core.StopAll();
+        }
+
+        void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus && vectionHeld && state == State.Running)
+            {
+                double t = Time.realtimeSinceStartupAsDouble - trialStart;
+                VectionRelease(t);
+                AddEvent(t, "fenetre_inactive", "ESPACE relachee automatiquement");
+            }
         }
 
         static void EnsureCameraAndListener()
@@ -170,6 +188,7 @@ namespace VectionAudio
 
         void StartLoading()
         {
+            resumeRating = state == State.Rating;   // un essai interrompu garde ses questions de fin
             state = State.Loading;
             loadDone = false;
             loadProgress = 0f;
@@ -180,13 +199,14 @@ namespace VectionAudio
             bank = null;
             sampleRate = AudioSettings.outputSampleRate;
             if (sampleRate <= 0) sampleRate = 48000;
+            string customFolder = Path.Combine(Application.streamingAssetsPath, "Sons");
             int sr = sampleRate;
             int generation = ++loadGeneration;
             var thread = new Thread(() =>
             {
                 SoundBank result = null;
                 string error = null;
-                try { result = SoundBank.Build(sr, p => loadProgress = p); }
+                try { result = SoundBank.Build(sr, customFolder, p => loadProgress = p); }
                 catch (Exception e) { error = e.Message; }
                 if (generation != loadGeneration) return;   // un rechargement plus récent a été demandé
                 loadedBank = result;
@@ -211,7 +231,34 @@ namespace VectionAudio
             core = new AudioEngineCore(sampleRate, bank.Chime);
             core.MasterGain = Dsp.DbToGain(masterDb);
             engine.Attach(core);
-            state = State.Setup;
+            lastCallbacks = 0;
+            lastCallbackCheck = now;
+            audioSilent = false;
+            state = resumeRating && trialSettings != null ? State.Rating : State.Setup;
+            resumeRating = false;
+        }
+
+        // Unity peut appeler cet événement hors du fil principal : on note seulement le changement,
+        // il est traité dans Update().
+        void OnAudioConfigurationChanged(bool deviceWasChanged)
+        {
+            audioConfigChanged = true;
+        }
+
+        void HandleAudioConfigurationChange(double now)
+        {
+            int sr = AudioSettings.outputSampleRate;
+            if (sr > 0 && sr != sampleRate)
+            {
+                if (state == State.Running || state == State.Countdown) InterruptTrial(now, "changement_sortie_audio");
+                StartLoading();
+                SetStatus("La sortie audio a changé (" + sr + " Hz). Les sons sont recalculés.");
+            }
+            else if (core != null)
+            {
+                engine.Restart();
+                SetStatus("Sortie audio réinitialisée.");
+            }
         }
 
         // ------------------------------------------------------------------ boucle principale
@@ -219,7 +266,20 @@ namespace VectionAudio
         void Update()
         {
             double now = Time.realtimeSinceStartupAsDouble;
+            if (audioConfigChanged)
+            {
+                audioConfigChanged = false;
+                HandleAudioConfigurationChange(now);
+            }
             if (state == State.Loading && loadDone) FinishLoading(now);
+
+            if (core != null && now - lastCallbackCheck >= 2.0)
+            {
+                long c = core.Callbacks;
+                audioSilent = c == lastCallbacks;
+                lastCallbacks = c;
+                lastCallbackCheck = now;
+            }
 
             UiAction action = pendingAction;
             pendingAction = UiAction.None;
@@ -254,6 +314,9 @@ namespace VectionAudio
                     break;
                 case UiAction.Retry:
                     StartLoading();
+                    break;
+                case UiAction.Quit:
+                    Application.Quit();
                     break;
             }
         }
@@ -338,6 +401,16 @@ namespace VectionAudio
             stoppedEarly = true;
             AddEvent(now - trialStart, "arret_demande", "");
             renderer.RequestStop();
+        }
+
+        void InterruptTrial(double now, string reason)
+        {
+            if (state == State.Countdown) { StopTrial(now); return; }
+            if (state != State.Running) return;
+            stoppedEarly = true;
+            AddEvent(now - trialStart, "interruption", reason);
+            if (renderer != null) renderer.RequestStop();
+            EndTrial(now);
         }
 
         void EndTrial(double now)
@@ -772,9 +845,18 @@ namespace VectionAudio
 
         void DrawFooter()
         {
+            if (audioSilent && state != State.Loading)
+            {
+                GUILayout.Label("Aucun son ne sort. Vérifiez qu'une sortie audio est branchée, puis que « Disable Unity Audio » "
+                                + "est décoché (Edit > Project Settings > Audio).", warnStyle);
+            }
             if (statusVisible) GUILayout.Label(status, wrapStyle);
             GUILayout.Label(logger.IsReady ? "Résultats enregistrés dans " + logger.Folder
                                            : "Aucun dossier de résultats accessible en écriture (" + logger.LastError + ")", smallStyle);
+            if (!Application.isEditor && state == State.Setup)
+            {
+                if (GUILayout.Button("Quitter", GUILayout.Width(120f))) pendingAction = UiAction.Quit;
+            }
         }
 
         float Slider(string label, float value, float min, float max, float step, string unit)

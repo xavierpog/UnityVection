@@ -1,0 +1,17 @@
+Sons personnalisés (facultatif)
+
+Par défaut, la démo fabrique elle-même tous ses sons. Pour remplacer un son par un vrai
+enregistrement, déposez ici un fichier WAV qui porte l'un de ces noms :
+
+  eau.wav       (ruisseau ou fontaine)
+  cloches.wav   (cloches)
+  oiseaux.wav   (chants d'oiseaux)
+  horloge.wav   (tic-tac)
+  moteur.wav    (moteur au ralenti)
+
+Conseils
+  - WAV PCM 16 bits, mono ou stéréo (la stéréo est mélangée en mono), au moins 20 secondes.
+  - Le son tourne en boucle. Un fichier préparé pour boucler évite un petit raccord audible.
+  - Le niveau est ajusté automatiquement.
+  - Relancez la démo (Stop puis Play) pour que le nouveau fichier soit pris en compte.
+  - Utilisez seulement des sons dont la licence permet l'usage en recherche (par exemple CC0).
